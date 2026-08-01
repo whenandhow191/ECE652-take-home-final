@@ -4,6 +4,7 @@ from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import perf_counter
 import unittest
 
 import ece_652_final as scheduler
@@ -46,7 +47,7 @@ class SchedulerTests(unittest.TestCase):
             scheduler.Task(1, 2500, 4000, 5000),
         ]
         self.assertTrue(scheduler.is_schedulable(tasks))
-        self.assertEqual(scheduler.simulate_first_hyperperiod(tasks), [0, 3])
+        self.assertEqual(scheduler.simulate_first_hyperperiod(tasks), (True, [0, 3]))
 
     def test_equal_deadlines_use_input_order_as_tie_breaker(self):
         tasks = [
@@ -57,21 +58,53 @@ class SchedulerTests(unittest.TestCase):
             [task.index for task in scheduler.deadline_monotonic_order(tasks)],
             [0, 1],
         )
-        self.assertEqual(scheduler.simulate_first_hyperperiod(tasks), [0, 1])
+        self.assertEqual(scheduler.simulate_first_hyperperiod(tasks), (True, [0, 1]))
 
     def test_completion_at_a_release_is_not_a_preemption(self):
         tasks = [
             scheduler.Task(0, 1000, 2000, 2000),
             scheduler.Task(1, 1000, 4000, 5000),
         ]
-        self.assertEqual(scheduler.simulate_first_hyperperiod(tasks), [0, 0])
+        self.assertEqual(scheduler.simulate_first_hyperperiod(tasks), (True, [0, 0]))
 
     def test_release_at_hyperperiod_boundary_is_excluded(self):
         tasks = [
             scheduler.Task(0, 1000, 4000, 1000),
             scheduler.Task(1, 4000, 4000, 5000),
         ]
-        self.assertEqual(scheduler.simulate_first_hyperperiod(tasks), [0, 0])
+        self.assertEqual(scheduler.simulate_first_hyperperiod(tasks), (False, [0, 0]))
+
+    def test_job_completing_exactly_at_deadline_is_feasible(self):
+        tasks = [scheduler.Task(0, 2000, 5000, 2000)]
+        self.assertTrue(scheduler.is_schedulable(tasks))
+        self.assertEqual(scheduler.simulate_first_hyperperiod(tasks), (True, [0]))
+
+    def test_job_remaining_at_deadline_is_infeasible(self):
+        tasks = [scheduler.Task(0, 3000, 5000, 2000)]
+        self.assertFalse(scheduler.is_schedulable(tasks))
+        self.assertEqual(scheduler.simulate_first_hyperperiod(tasks), (False, [0]))
+
+    def test_multiple_jobs_of_same_task_can_overlap(self):
+        tasks = [
+            scheduler.Task(0, 1000, 3000, 3000),
+            scheduler.Task(1, 2500, 4000, 5000),
+        ]
+        simulated_schedulable, preemptions = scheduler.simulate_first_hyperperiod(
+            tasks
+        )
+        self.assertTrue(simulated_schedulable)
+        self.assertEqual(preemptions, [0, 3])
+
+    def test_large_hyperperiod_finishes_in_reasonable_time(self):
+        tasks = [
+            scheduler.Task(0, 1, 991, 991),
+            scheduler.Task(1, 1, 997, 997),
+        ]
+        started = perf_counter()
+        result = scheduler.simulate_first_hyperperiod(tasks)
+        elapsed = perf_counter() - started
+        self.assertTrue(result[0])
+        self.assertLess(elapsed, 2.0)
 
     def test_malformed_input_still_prints_exactly_two_lines(self):
         with TemporaryDirectory() as directory:
@@ -84,4 +117,3 @@ class SchedulerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-

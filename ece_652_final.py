@@ -158,10 +158,40 @@ def is_schedulable(tasks: List[Task]) -> bool:
     return True
 
 
-def simulate_first_hyperperiod(tasks: List[Task]) -> List[int]:
+def _simulation_horizon(tasks: List[Task]) -> int:
+    utilization = sum(
+        (Fraction(task.execution, task.period) for task in tasks),
+        Fraction(0, 1),
+    )
+    if utilization <= 1:
+        busy_period = sum(task.execution for task in tasks)
+        while True:
+            next_busy_period = sum(
+                _ceil_div(busy_period, task.period) * task.execution
+                for task in tasks
+            )
+            if next_busy_period == busy_period:
+                return max(hyperperiod(tasks), busy_period)
+            busy_period = next_busy_period
+
+    horizon = max(task.deadline for task in tasks)
+    while True:
+        demand = sum(
+            0
+            if horizon < task.deadline
+            else ((horizon - task.deadline) // task.period + 1) * task.execution
+            for task in tasks
+        )
+        if demand > horizon:
+            return horizon
+        horizon *= 2
+
+
+def simulate_first_hyperperiod(tasks: List[Task]) -> Tuple[bool, List[int]]:
     """Simulate Deadline Monotonic and count preemptions in [0, H)."""
 
-    end_time = hyperperiod(tasks)
+    first_hyperperiod = hyperperiod(tasks)
+    end_time = _simulation_horizon(tasks)
     ordered = deadline_monotonic_order(tasks)
     priority: Dict[int, int] = {
         task.index: rank for rank, task in enumerate(ordered)
@@ -175,12 +205,20 @@ def simulate_first_hyperperiod(tasks: List[Task]) -> List[int]:
 
     # A ready entry is (priority rank, release time, unique job id, job).
     ready: List[Tuple[int, int, int, Job]] = []
+    deadlines: List[Tuple[int, int, Job]] = []
     current: Optional[Job] = None
     preemptions = [0] * len(tasks)
     now = 0
     next_job_id = 0
 
     while now < end_time:
+        while deadlines and deadlines[0][2].remaining == 0:
+            heappop(deadlines)
+        while deadlines and deadlines[0][0] <= now:
+            _, _, job = heappop(deadlines)
+            if job.remaining > 0:
+                return False, preemptions
+
         while releases and releases[0][0] == now:
             release, task_index, task_job = heappop(releases)
             task = tasks_by_index[task_index]
@@ -189,6 +227,10 @@ def simulate_first_hyperperiod(tasks: List[Task]) -> List[int]:
             heappush(
                 ready,
                 (priority[task.index], new_job.release, new_job.job_id, new_job),
+            )
+            heappush(
+                deadlines,
+                (new_job.release + task.deadline, new_job.job_id, new_job),
             )
 
             next_release = release + task.period
@@ -209,7 +251,8 @@ def simulate_first_hyperperiod(tasks: List[Task]) -> List[int]:
                     ),
                 )
                 current = heappop(ready)[3]
-                preemptions[interrupted_task] += 1
+                if now < first_hyperperiod:
+                    preemptions[interrupted_task] += 1
 
         if current is None and ready:
             current = heappop(ready)[3]
@@ -221,14 +264,21 @@ def simulate_first_hyperperiod(tasks: List[Task]) -> List[int]:
             continue
 
         next_release_time = releases[0][0] if releases else end_time
+        next_deadline_time = deadlines[0][0] if deadlines else end_time
         completion_time = now + current.remaining
-        next_event = min(next_release_time, completion_time, end_time)
+        next_event = min(
+            next_release_time, next_deadline_time, completion_time, end_time
+        )
         current.remaining -= next_event - now
         now = next_event
         if current.remaining == 0:
             current = None
 
-    return preemptions
+    while deadlines and deadlines[0][0] <= end_time:
+        _, _, job = heappop(deadlines)
+        if job.remaining > 0:
+            return False, preemptions
+    return True, preemptions
 
 
 def main(arguments: Optional[List[str]] = None) -> int:
@@ -249,12 +299,18 @@ def main(arguments: Optional[List[str]] = None) -> int:
         print()
         return 2
 
-    if not is_schedulable(tasks):
+    analytical_schedulable = is_schedulable(tasks)
+    simulated_schedulable, preemptions = simulate_first_hyperperiod(tasks)
+    if analytical_schedulable != simulated_schedulable:
+        print(0)
+        print()
+        return 1
+
+    if not analytical_schedulable:
         print(0)
         print()
         return 0
 
-    preemptions = simulate_first_hyperperiod(tasks)
     print(1)
     print(",".join(str(count) for count in preemptions))
     return 0
